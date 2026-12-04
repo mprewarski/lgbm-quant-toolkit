@@ -85,3 +85,22 @@ def test_add_test(tmp_path):
     s = pd.read_csv(tmp_path / "ft" / "summary.csv").set_index("variant")
     assert s.loc["baseline", "n_features"] == 1  # noise1 only
     assert s.loc["+ good", "spearman_delta"] > 0.1
+
+
+def test_feature_test_with_ranking_model(tmp_path):
+    base = _dataset(tmp_path)
+    cfg = json.loads(base.read_text())
+    cfg["models"] = [{"name": "xe", "params": {**cfg["models"][0]["params"], "objective": "rank_xendcg"}}]
+    base.write_text(json.dumps(cfg))
+    ft = {"base_config": str(base), "output_dir": str(tmp_path / "ft"), "mode": "remove",
+          "candidates": ["good"], "runs": 2, "quantiles": [5]}
+    (tmp_path / "ft.json").write_text(json.dumps(ft))
+    text = run_feature_test(load_test_config(str(tmp_path / "ft.json")))
+    assert "n/a" in text  # RMSE of a ranking model
+    s = pd.read_csv(tmp_path / "ft" / "summary.csv").set_index("variant")
+    assert s.loc["- good", "spearman_delta"] < -0.1 and s["rmse"].isna().all()
+    # a different grading is a different model: its runs are not reused
+    cfg["rank_grades"] = 10
+    base.write_text(json.dumps(cfg))
+    run_feature_test(load_test_config(str(tmp_path / "ft.json")))
+    assert len(os.listdir(tmp_path / "ft" / "predictions")) == 2 * 2 * 2

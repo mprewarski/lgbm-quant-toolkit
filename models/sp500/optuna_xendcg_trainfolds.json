@@ -1,0 +1,70 @@
+{
+  "_comment": "rank_xendcg tuned on the train tool's own folds (train_config_zscore.json as is: 2005-01-01 to 2025-11-22, 16 training years, 20-week gap, 4 folds, holdouts 2021-05 to 2025-11). The best model's train tool run is then on the holdouts it was tuned on, so its scores are optimistic. New study_name whenever data, folds, objective or metric change. min_split_gain is fixed at 0: searching it on 0-0.5 let Optuna stop training after a few trees (study without _msg0: best model used 4-7 features).",
+  "train_config": "models/sp500/train_config_zscore.json",
+  "train_overrides": {},
+  "objective": "rank_xendcg",
+  "metric": "ic_mean",
+  "quantiles": 10,
+  "runs_per_trial": 1,
+  "base_seed": 1,
+  "n_trials": 20,
+  "timeout": null,
+  "sampler_seed": 42,
+  "enable_pruning": true,
+  "prune_startup_trials": 10,
+  "prune_warmup_folds": 2,
+  "fixed_params": {
+    "min_split_gain": 0.0
+  },
+  "param_ranges": {
+    "learning_rate": {
+      "min": 0.005,
+      "max": 0.1,
+      "log": true
+    },
+    "n_estimators": {
+      "min": 100,
+      "max": 1000
+    },
+    "num_leaves": {
+      "min": 8,
+      "max": 64
+    },
+    "max_depth": {
+      "min": 3,
+      "max": 12
+    },
+    "min_child_samples": {
+      "min": 20,
+      "max": 2000,
+      "log": true
+    },
+    "subsample": {
+      "min": 0.5,
+      "max": 1.0
+    },
+    "colsample_bytree": {
+      "min": 0.3,
+      "max": 1.0
+    },
+    "reg_alpha": {
+      "min": 0.001,
+      "max": 10.0,
+      "log": true
+    },
+    "reg_lambda": {
+      "min": 0.001,
+      "max": 30.0,
+      "log": true
+    },
+    "rank_grades": {
+      "min": 2,
+      "max": 10
+    }
+  },
+  "study_name": "sp500_9mrel_zscore_xendcg_trainfolds_2005-2025_16y_msg0",
+  "output_dir": "models/sp500/outputs/optuna_xendcg_trainfolds_msg0",
+  "storage_path": "models/sp500/outputs/optuna_xendcg_trainfolds_msg0/study.db",
+  "log_path": "models/sp500/outputs/optuna_xendcg_trainfolds_msg0/run.log",
+  "log_level": "INFO"
+}

@@ -237,3 +237,204 @@ def test_clip_option_clips_features_and_target(tmp_path):
     assert feats == ["a"]
     assert out["a"].tolist() == [-2.5, -1.0, 1.0, 2.5]
     assert out["TARGET"].tolist() == [2.5, 0.5, -0.5, -2.5]
+
+
+# --------------------------------------------------------------------------- ranking objectives
+def test_rank_grades_equal_count_per_date():
+    from train_tool.trainer import rank_grades
+    dates = pd.Series(["d1"] * 10 + ["d2"] * 7)
+    target = pd.Series(list(range(10)) + [5.0, -1.0, 3.0, 3.0, 9.0, 0.0, 2.0])
+    g = rank_grades(target, dates, 5)
+    assert g[:10].tolist() == [0, 0, 1, 1, 2, 2, 3, 3, 4, 4]  # 10 stocks, 5 grades: 2 each
+    d2 = g[10:]
+    assert d2.min() == 0 and d2.max() == 4 and g.dtype == np.int32
+    assert d2[1] == 0 and d2[4] == 4  # lowest / highest TARGET on that date
+    assert d2[2] == d2[3]  # ties share a grade
+
+
+def test_date_groups_are_contiguous_even_if_rows_are_not_sorted():
+    from train_tool.trainer import _date_groups
+    dates = pd.Series(pd.to_datetime(["2020-01-11", "2020-01-04", "2020-01-11", "2020-01-04", "2020-01-18"]))
+    mask = pd.Series([True, True, True, True, False])
+    pos, counts = _date_groups(dates, mask)
+    assert counts.tolist() == [2, 2] and pos.tolist() == [1, 3, 0, 2]
+
+
+def _ranking_cfg(tmp_path, extra_model=None, **top):
+    rng = np.random.default_rng(5)
+    parts = []
+    for d in pd.date_range("2010-01-02", "2020-12-26", freq="W-SAT"):
+        x = rng.normal(size=(60, 3))
+        parts.append(pd.DataFrame({"Date": d.strftime("%Y-%m-%d"), "P123 ID": range(60), "Ticker": "T",
+                                   "a": x[:, 0], "b": x[:, 1], "c": x[:, 2],
+                                   "TARGET": x[:, 0] * 0.5 + rng.normal(size=60)}))
+    df = pd.concat(parts).sample(frac=1.0, random_state=0)  # rows not in date order
+    data = tmp_path / "data.csv"
+    df.to_csv(data, index=False)
+    common = {"n_estimators": 20, "num_leaves": 8, "subsample": 0.8, "subsample_freq": 1}
+    models = [{"name": "reg", "params": common},
+              {"name": "xendcg", "params": {**common, "objective": "rank_xendcg"}}]
+    if extra_model:
+        models.append(extra_model)
+    cfg_path = tmp_path / "cfg.json"
+    cfg_path.write_text(json.dumps({
+        "data_path": str(data), "output_dir": str(tmp_path / "out"),
+        "validation": {"method": "rolling", "folds": 2, "training_years": 6, "gap_weeks": 20},
+        "runs": 2, "quantiles": 5, "n_jobs": 1, "models": models, **top}))
+    return str(cfg_path)
+
+
+def test_rank_xendcg_end_to_end(tmp_path):
+    cfg = load_config(_ranking_cfg(tmp_path, {"name": "lambdarank", "rank_grades": 10,
+                                              "params": {"n_estimators": 20, "objective": "lambdarank"}}))
+    assert [m.is_ranking for m in cfg.models] == [False, True, True]
+    assert [cfg.grades_for(m) for m in cfg.models[1:]] == [5, 10]
+    text = run_training(cfg)
+    runs = pd.read_csv(tmp_path / "out" / "runs.csv")
+    rank = runs[runs["model"] != "reg"]
+    assert rank["rmse"].isna().all() and rank["r2"].isna().all()  # scores, not TARGET values
+    assert runs.loc[runs["model"] == "reg", "rmse"].notna().all()
+    assert (runs["spearman"] > 0.2).all() and (runs["ic_mean"] > 0.2).all() and (runs["tgt_hl"] > 0).all()
+    assert "n/a" in text
+    ens = pd.read_csv(tmp_path / "out" / "ensemble.csv")
+    assert ens.loc[ens["model"] == "xendcg", "rmse"].isna().all()
+    rescore(cfg, 10)  # rescoring keeps RMSE blank for ranking models
+    runs = pd.read_csv(tmp_path / "out" / "runs.csv")
+    assert runs.loc[runs["model"] == "xendcg", "rmse"].isna().all()
+    page = (tmp_path / "out" / "report.html").read_text()
+    payload = json.loads(page.split("const DATA = ", 1)[1].split(";\nconst META", 1)[0])
+    assert [m["ranking"] for m in payload["models"]] == [False, True, True]
+    assert payload["models"][1]["params"]["rank_grades"] == 5
+
+
+def test_rank_xendcg_runs_differ_by_seed(tmp_path):
+    cfg = load_config(_ranking_cfg(tmp_path))
+    run_training(cfg)
+    preds = sorted((tmp_path / "out" / "predictions").glob("xendcg__run*"))
+    a, b = (pd.read_csv(p)["pred"].to_numpy() for p in preds)
+    assert not np.allclose(a, b)
+
+
+def test_rank_config_validation(tmp_path):
+    with pytest.raises(ValueError, match="rank_grades must be"):
+        load_config(_ranking_cfg(tmp_path, rank_grades=40))
+    with pytest.raises(ValueError, match="only applies to ranking"):
+        load_config(_ranking_cfg(tmp_path, {"name": "bad", "rank_grades": 5, "params": {}}))
+    # a longer label_gain allows more grades (lambdarank)
+    cfg = load_config(_ranking_cfg(tmp_path, {"name": "lr", "rank_grades": 40,
+                                              "params": {"objective": "lambdarank", "label_gain": list(range(40))}}))
+    assert cfg.grades_for(cfg.models[-1]) == 40
+
+
+def test_warns_when_lightgbm_stops_early(tmp_path, caplog):
+    import logging
+    cfg = load_config(_ranking_cfg(tmp_path))
+    cfg.models = [m for m in cfg.models if m.name == "xendcg"]
+    cfg.models[0].params["min_split_gain"] = 1e6
+    cfg.runs, cfg.html_report = 1, False
+    with caplog.at_level(logging.WARNING, logger="train_tool"):
+        run_training(cfg)
+    assert "stopped after" in caplog.text
+
+
+def test_calibrate_date_scope_fits_each_date(tmp_path, capsys):
+    """Date-scope MinMax: every week has its own zero / scale; one line can't fit, per-date fits can."""
+    from train_tool import calibrate
+    days = pd.bdate_range("2020-01-01", "2021-06-30")
+    rng = np.random.default_rng(5)
+    sats = pd.date_range("2020-01-04", "2021-05-29", freq="W-SAT")
+    low = rng.normal(-6, 2, len(sats))  # that week's trimmed min return, %
+    width = rng.uniform(8, 16, len(sats))  # trimmed max - min, %
+    rows = []
+    for uid in range(1, 7):
+        prices = pd.DataFrame({"dt": days, "close": 100 * np.cumprod(1 + rng.normal(0, 0.03, len(days)))})
+        prices.to_csv(tmp_path / f"calib_prices_{uid}.csv", index=False)
+        idx = prices.set_index("dt")["close"]
+        for i, d in enumerate(sats):
+            if uid == 6 and i % 3:  # a short-lived stock: on a third of the dates only
+                continue
+            start = idx[idx.index <= d + pd.Timedelta(days=2)].iloc[-1]
+            end = idx[idx.index <= d + pd.Timedelta(days=9)].iloc[-1]
+            ret = (end / start - 1) * 100
+            rows.append({"Date": d.strftime("%Y-%m-%d"), "P123 ID": uid, "Ticker": "X",
+                         "Future%Chg_D(5)": round((ret - low[i]) / width[i], 2)})
+    pd.DataFrame(rows).to_csv(tmp_path / "ret.csv", index=False)
+    (tmp_path / "data.csv").write_text("Date,P123 ID,Ticker,f,TARGET\n2020-01-04,1,X,0,0\n")
+    cfg = {"data_path": str(tmp_path / "data.csv"), "output_dir": str(tmp_path / "out"),
+           "returns_col": "Future%Chg_D(5)", "returns_path": str(tmp_path / "ret.csv"),
+           "returns_zero": 0.5, "returns_per_pct": 0.05, "models": [{"name": "m", "params": {}}]}
+    (tmp_path / "cfg.json").write_text(json.dumps(cfg))
+
+    calibrate.main(["--config", str(tmp_path / "cfg.json"), "--uids", "1", "2", "3", "4", "5", "--write"])
+    out = capsys.readouterr().out
+    assert "Date scope" in out and "WARNING" not in out
+    table = pd.read_csv(tmp_path / "ret_calib.csv")
+    assert table["returns_per_pct"].notna().all() and (table["refs"] == 5).all()
+    assert np.allclose(table["returns_per_pct"], 1 / width, rtol=0.03)
+    assert np.allclose(-table["returns_zero"] / table["returns_per_pct"], low, atol=0.15)
+    saved = json.loads((tmp_path / "cfg.json").read_text())
+    assert saved["returns_calibration_path"] == str(tmp_path / "ret_calib.csv")
+    assert "returns_zero" not in saved and "returns_per_pct" not in saved
+    assert list(saved).index("returns_calibration_path") == list(saved).index("returns_path") + 1
+
+    # two stocks on every date, a third on a third of them: still calibrated, but only those
+    # dates can be checked; forcing Dataset scope warns
+    calibrate.main(["--config", str(tmp_path / "cfg.json"), "--uids", "1", "6", "--scope", "dataset"])
+    assert "may not be Dataset-scope" in capsys.readouterr().out
+
+
+def test_calibrate_reports_uncovered_dates(tmp_path):
+    from train_tool.calibrate import fit_per_date
+    pts = pd.DataFrame({"date": pd.to_datetime(["2020-01-04"] * 3 + ["2020-01-11"]),
+                        "value": [0.1, 0.5, 0.9, 0.4], "ret": [-4.0, 0.0, 4.0, 1.0]})
+    table = fit_per_date(pts, step=0.01)
+    assert table.loc[0, "returns_per_pct"] == pytest.approx(0.1)
+    assert table.loc[0, "returns_zero"] == pytest.approx(0.5)
+    assert np.isnan(table.loc[1, "returns_per_pct"])  # one stock can't fix two unknowns
+
+
+def test_returns_calibration_path_maps_each_date(tmp_path):
+    from train_tool.trainer import RET_COL, load_dataset
+    df = pd.DataFrame({"Date": ["2020-01-04", "2020-01-04", "2020-01-11", "2020-01-18"],
+                       "P123 ID": [1, 2, 1, 1], "Ticker": "T", "a": [0.0, 1.0, 2.0, 3.0],
+                       "TARGET": 0.0, "Future%Chg_D(5)": [0.6, 0.4, 0.6, 0.6]})
+    df.to_csv(tmp_path / "d.csv", index=False)
+    pd.DataFrame({"Date": ["2020-01-04", "2020-01-11"], "returns_zero": [0.5, 0.4],
+                  "returns_per_pct": [0.1, 0.05]}).to_csv(tmp_path / "cal.csv", index=False)
+    (tmp_path / "c.json").write_text(json.dumps({
+        "data_path": str(tmp_path / "d.csv"), "output_dir": str(tmp_path / "o"),
+        "returns_col": "Future%Chg_D(5)", "returns_calibration_path": str(tmp_path / "cal.csv"),
+        "models": [{"name": "m", "params": {}}]}))
+    out, feats = load_dataset(load_config(str(tmp_path / "c.json")))
+    assert feats == ["a"]
+    ret = out[RET_COL].tolist()
+    assert ret[:3] == pytest.approx([0.01, -0.01, 0.04]) and np.isnan(ret[3])
+
+
+def test_compare_p123_matches_its_own_download(tmp_path, capsys):
+    """A P123-format download built from the local buckets must compare equal to them."""
+    from train_tool import compare_p123
+    rng = np.random.default_rng(6)
+    dates = pd.date_range("2021-01-02", periods=60, freq="W-SAT")
+    pred = pd.concat([pd.DataFrame({"Date": d, "id": np.arange(40), "fold": 1, "target": 0.0,
+                                    "pred": rng.normal(size=40), "ret": rng.normal(0.002, 0.03, 40)})
+                      for d in dates])
+    (tmp_path / "out" / "predictions").mkdir(parents=True)
+    pred.to_csv(tmp_path / "out" / "predictions" / "m__run1__seed1.csv.gz", index=False)
+    net, turn, cnt, univ = compare_p123.local_buckets(pred.assign(Date=pd.to_datetime(pred["Date"])), 10, 0.1)
+    perf = {"Period": dates.strftime("%Y-%m-%d"), "Universe Ret": univ.values * 100, "Benchmark Ret": 0.0}
+    for b in range(1, 11):
+        perf[f"Ret{b}"], perf[f"Cnt{b}"] = net[b].values * 100, cnt[b].values.astype(int)
+        perf[f"Turn{b}"] = turn[b].fillna(0).values * 100
+    pd.DataFrame(perf).to_csv(tmp_path / "perf.csv", index=False)
+    (tmp_path / "cfg.json").write_text(json.dumps({
+        "data_path": "x.csv", "output_dir": str(tmp_path / "out"), "models": [{"name": "m", "params": {}}]}))
+
+    compare_p123.main(["--config", str(tmp_path / "cfg.json"), "--perf", str(tmp_path / "perf.csv")])
+    out = capsys.readouterr().out
+    rows = [l for l in out.splitlines() if l.startswith(("Stocks/week", "Universe", "High Avg", "H-L", "Top tenth Avg"))]
+    assert len(rows) == 5
+    for line in rows:
+        p123, local = line.split()[-2:]
+        assert p123 == local, line
+    assert "WARNING" not in out and "correlation with P123 1.0000" in out

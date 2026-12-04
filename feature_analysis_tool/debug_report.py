@@ -6,6 +6,8 @@ from typing import Optional
 
 import pandas as pd
 
+from data_io import read_table
+
 from .config import AnalysisConfig
 from .utils import ensure_dir
 
@@ -27,7 +29,7 @@ def generate_debug_report(config: AnalysisConfig) -> Optional[str]:
 
     ensure_dir(config.output_dir)
 
-    df = pd.read_csv(config.data_path)
+    df = read_table(config.data_path)
     if config.debug_sample_rows and len(df) > config.debug_sample_rows:
         df = df.sample(n=config.debug_sample_rows, random_state=config.random_state)
 

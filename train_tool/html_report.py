@@ -55,14 +55,15 @@ def _lift(pred: pd.DataFrame, bins: int = 100) -> Dict[str, list]:
     return {"pred": g["pred"].tolist(), "actual": g["actual"].tolist()}
 
 
-def _run_view(pred: pd.DataFrame, dates: pd.DatetimeIndex, quantiles: Sequence[int], slippage: float) -> dict:
+def _run_view(pred: pd.DataFrame, dates: pd.DatetimeIndex, quantiles: Sequence[int], slippage: float,
+              scores_only: bool = False) -> dict:
     """All numbers the page needs for one set of predictions (a run or the ensemble)."""
     view = {"q": {}}
     ic = _ic_series(pred).reindex(dates)
     view["ic"] = ic.tolist()
     view["lift"] = _lift(pred)
     for n in quantiles:
-        res = metrics.evaluate(pred, n, slippage)
+        res = metrics.evaluate(pred, n, slippage, scores_only)
         entry = {"stats": {k: res.get(k) for k in SCALAR_KEYS}}
         buckets = {"tgt": res["target_buckets"].reindex(range(1, n + 1)).tolist()}
         table = res.get("portfolio_buckets")
@@ -76,7 +77,7 @@ def _run_view(pred: pd.DataFrame, dates: pd.DatetimeIndex, quantiles: Sequence[i
             entry["weekly"] = {c: w[c].tolist() for c in ("high", "low", "univ")}
         folds = []
         for f, part in pred.groupby("fold"):
-            r = metrics.evaluate(part, n, slippage)
+            r = metrics.evaluate(part, n, slippage, scores_only)
             folds.append({"fold": int(f), **{k: r.get(k) for k in FOLD_KEYS},
                           "start": part[metrics.DATE].min().strftime("%Y-%m-%d"),
                           "end": part[metrics.DATE].max().strftime("%Y-%m-%d")})
@@ -118,9 +119,11 @@ def build_payload(
     for model, runs in by_model.items():
         runs.sort(key=lambda r: r[0])
         dates = pd.DatetimeIndex(sorted(pd.to_datetime(runs[0][2][metrics.DATE]).unique()))
+        spec = next((m for m in cfg.models if m.name == model), None)
+        ranking = bool(spec and spec.is_ranking)
         run_views = []
         for run, seed, pred in runs:
-            v = _run_view(pred, dates, quantiles, cfg.slippage_pct)
+            v = _run_view(pred, dates, quantiles, cfg.slippage_pct, ranking)
             v.update(key=f"r{run}", label=f"Run {run} (seed {seed})")
             run_views.append(v)
         views = []
@@ -130,7 +133,7 @@ def build_payload(
             views.append(mean)
             ens = runs[0][2].copy()
             ens[metrics.P] = np.mean([r[2][metrics.P].to_numpy() for r in runs], axis=0)
-            e = _run_view(ens, dates, quantiles, cfg.slippage_pct)
+            e = _run_view(ens, dates, quantiles, cfg.slippage_pct, ranking)
             e.update(key="ensemble", label="Ensemble (averaged predictions)")
             views.append(e)
         views += run_views
@@ -143,10 +146,13 @@ def build_payload(
                 share = (gain / gain.sum() * 100).sort_values(ascending=False)
                 imp = {"feature": share.index.tolist(), "share": share.tolist()}
 
-        spec = next((m for m in cfg.models if m.name == model), None)
+        params = dict(spec.params) if spec else {}
+        if ranking:
+            params["rank_grades"] = cfg.grades_for(spec)
         models.append({
             "name": model,
-            "params": spec.params if spec else {},
+            "ranking": ranking,
+            "params": params,
             "dates": [d.strftime("%Y-%m-%d") for d in dates],
             "views": views,
             "importance": imp,
@@ -330,7 +336,7 @@ tr.mean td { font-weight: 600; }
   <div class="card">
     <h2>How to read this</h2>
     <div class="glossary">
-      <div><b>RMSE, Spearman, Pearson</b>: prediction vs TARGET over all holdout rows pooled (P123 Lift tab).</div>
+      <div><b>RMSE, Spearman, Pearson</b>: prediction vs TARGET over all holdout rows pooled (P123 Lift tab). Ranking models (rank_xendcg, lambdarank) predict scores, not TARGET values, so their RMSE shows –.</div>
       <div><b>IC/date</b>: mean of the per-date Spearman correlations.</div>
       <div><b>Avg%</b>: mean weekly return compounded over 52.18 weeks, after slippage (P123 "Average").</div>
       <div><b>Cmp%</b>: compounded annual return (P123 "Compounded").</div>
@@ -542,11 +548,14 @@ function periods() {
 }
 
 function lift() {
-  const l = view().lift, x = l.pred.map((_, i) => i);
+  // Ranking models predict scores, not TARGET values: plot the score on its own right-hand axis.
+  const l = view().lift, x = l.pred.map((_, i) => i), rk = !!model().ranking;
+  const lay = layout({ hovermode: "x unified", xaxis: Object.assign(layout().xaxis, { title: { text: "Prediction percentile" } }), yaxis: Object.assign(layout().yaxis, { title: { text: "Mean TARGET" } }) });
+  if (rk) lay.yaxis2 = Object.assign({}, layout().yaxis, { overlaying: "y", side: "right", showgrid: false, title: { text: "Ranking score" } });
   Plotly.react("lift", [
-    { type: "scatter", mode: "lines", x, y: l.pred, name: "Predicted", line: { color: css("--high"), width: 2 }, hovertemplate: "%{y:.3f}<extra>Predicted</extra>" },
+    { type: "scatter", mode: "lines", x, y: l.pred, name: rk ? "Score" : "Predicted", yaxis: rk ? "y2" : "y", line: { color: css("--high"), width: 2 }, hovertemplate: "%{y:.3f}<extra>" + (rk ? "Score" : "Predicted") + "</extra>" },
     { type: "scatter", mode: "lines", x, y: l.actual, name: "Actual", line: { color: css("--low"), width: 2 }, hovertemplate: "%{y:.3f}<extra>Actual</extra>" },
-  ], layout({ hovermode: "x unified", xaxis: Object.assign(layout().xaxis, { title: { text: "Prediction percentile" } }), yaxis: Object.assign(layout().yaxis, { title: { text: "Mean TARGET" } }) }), CFG);
+  ], lay, CFG);
 }
 
 function icChart() {

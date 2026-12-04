@@ -14,13 +14,14 @@ target + feature set) has its own folder under `models/`.
 ## Project layout
 
 ```
-data/                    P123 dataset CSVs (gitignored)
+data/                    P123 datasets, CSV or Parquet (gitignored)
 models/<model>/          configs, P123 training prompt XML, outputs/ (gitignored)
   sp500/                 main model: S&P 500, 9-month return relative to SPY
   us_smcap_3mtot/        US small cap, 3-month total return
   canada/                Canadian model (planning)
 feature_analysis_tool/   optuna_tool/   shap_tool/   feature_stats_tool/   train_tool/ (incl. feature_test)
 p123_client.py           shared Portfolio123 API client
+data_io.py               shared dataset loader (CSV or Parquet, by file extension)
 docs/                    tool design specs and notes
 scripts/                 one-off helpers (e.g. print_column_values.py)
 tests/                   pytest tests
@@ -28,9 +29,29 @@ tests/                   pytest tests
 
 Run all commands from the repo root. Paths inside config files are relative to the repo root.
 
+### Dataset formats (CSV or Parquet)
+
+Every tool reads `data_path`, `returns_path` and `returns_calibration_path` through
+`data_io.read_table`, so a dataset can be a CSV (`.csv`, `.csv.gz`) or a Parquet file
+(`.parquet`, `.pq`); the extension decides. Parquet needs `pyarrow` (in `requirements.txt`).
+Parquet loads several times faster and keeps full precision (P123's CSVs round to 2 decimals).
+
+P123's Parquet downloads name some columns differently from its CSVs: set them in the config.
+
+| CSV | Parquet | Config keys |
+|---|---|---|
+| `P123 ID` | `StockID` | `id_col` (train tool), `exclude_columns` |
+| `TARGET` | `Target` | `target_col` |
+| feature `X` | `X (Skip + Date)` / `X (Skip + Dataset)` (normalization in the name) | `features`, `drop_features` |
+| (none) | `Future Perf`: raw forward return in % over one rebalance period | `exclude_columns`; or train tool `returns_col` with `returns_zero` 0, `returns_per_pct` 1 |
+
+Missing values arrive as 0 in the Parquet download (no NaN), so missing-value checks
+(feature stats `high_missing`, the train tool's `max_na_pct`) see nothing; a pile-up at 0 in
+`zero_pct` is the sign instead. `Future Perf` is a future return: always keep it out of the features.
+
 ### Adding a new model
 
-1. Put the P123 dataset CSV in `data/`.
+1. Put the P123 dataset (CSV or Parquet) in `data/`.
 2. Create `models/<name>/` and copy the config files from an existing model.
 3. Change `data_path`, `output_dir`, `log_path`, and in the Optuna config `storage_path`,
    `study_name` and `gap_days` (at least the target horizon in calendar days).
@@ -131,6 +152,42 @@ What it does, per model in the config:
    - **TgtHigh, TgtLow, TgtH-L**: mean TARGET per bucket, in TARGET units. Available
      without weekly returns.
 
+### Ranking objectives (rank_xendcg, lambdarank)
+
+A model whose `params` set `"objective": "rank_xendcg"` (or `"lambdarank"`) is trained as a
+learning-to-rank model instead of a regression: it learns to order the stocks on each
+date rather than to predict each stock's TARGET. Put regression and ranking models in one
+config to compare them on the same folds and seeds:
+
+```bash
+python -m train_tool --config models/sp500/train_config_xendcg.json
+```
+
+How it works:
+
+- **Groups**: each date is one query group; the model only compares stocks on the same
+  date. Training rows are sorted by date before fitting, so the CSV order doesn't matter.
+- **Labels**: LightGBM's ranking objectives need integer relevance grades (0..30), not a
+  continuous TARGET, so on every date the TARGET is cut into `rank_grades` equal-count
+  buckets (0 = lowest TARGET, `rank_grades`-1 = highest). Set `rank_grades` at the top of
+  the config (default 5) or per model, next to `name` and `params`.
+- **Top-heaviness**: rank_xendcg weights a stock by 2^grade (hard-coded; LightGBM ignores
+  `label_gain` for it). With 5 grades the top quintile weighs 16x the bottom one, with 10
+  grades the top decile weighs 512x, so more grades = more focus on picking the best
+  stocks and less on the Low bucket and H-L. lambdarank uses `label_gain` (default
+  2^grade - 1) and accepts more than 31 grades if `label_gain` is longer.
+- **Predictions are scores**, not TARGET values: RMSE and R2 are n/a for ranking models;
+  judge them on Spearman, IC/date and the quantile/portfolio stats, which only depend on
+  the order. The lift chart shows the score on its own right-hand axis.
+- **Hyperparameters don't carry over 1:1.** Gradients have a different scale than in a
+  Z-score regression, so `min_split_gain`, `reg_lambda`/`reg_alpha` and `min_child_weight`
+  act differently: on the SP500 data, `min_split_gain` 0.4 stops rank_xendcg trees at about
+  3 leaves (use 0). Tune a ranking model with the Optuna tool's fold-based mode (below).
+- The run's seed also seeds rank_xendcg's own randomness (`objective_seed`), so runs with
+  different seeds are independent. Ranking models work in `train_tool.feature_test` too.
+- P123's AI Factor has no ranking objectives, so a ranking model can't be rebuilt in P123
+  as is; use it to compare objectives and feature sets locally.
+
 ### Weekly returns for portfolio stats
 
 P123 computes its portfolio returns from weekly price returns, which aren't in a dataset by
@@ -162,6 +219,27 @@ dataset; 4737 = IBM, 5881 = MSFT), using 1 API call per stock, cached as
 `data/calib_prices_<id>.csv`. R2 should be about 0.9999. The numbers change with each
 download, since the min/max depend on the dataset's period.
 
+With **Date scope** (normalized by date, e.g. the Canada datasets) every week has its own
+rescale: MinMax uses that week's trimmed min and max, Z-score its mean and std. One line then
+fits badly (R2 well below 0.99), and the tool switches to a per-date fit (`--scope auto`, the
+default; force it with `--scope dataset` or `--scope date`). Each date needs at least 2
+reference stocks in the dataset, so give 5-8 stocks that stay in the universe for most of the
+period:
+
+```bash
+python -m train_tool.calibrate --config models/canada/train_config.json \
+    --uids 47873 47537 47389 46264 46626 47918 --write
+```
+
+It writes a per-date table next to the returns file (`<returns file>_calib.csv`, or
+`--out`) with `returns_zero`, `returns_per_pct`, the number of reference stocks, the largest
+residual and any dropped point, and `--write` sets `returns_calibration_path` in the config
+(removing `returns_zero` / `returns_per_pct`). On dates with 3+ stocks the residuals should
+be at the rounding level of the download (P123 rounds to 0.01); much larger residuals mean the
+column isn't MinMax or Z-score (a Rank column can't be turned back into returns). Dates
+without 2 usable stocks are listed, with the stocks present on most of them; their returns are
+NaN and those weeks drop out of the portfolio stats (the train tool logs how many).
+
 `returns_path` reads the returns from a different CSV (joined on Date and P123 ID). One
 download with `Future%Chg(5)` can then supply returns for every other dataset of the same
 universe, which saves adding the column to each feature-test dataset.
@@ -180,6 +258,24 @@ a different TARGET, and so a different model. A check: P123's Lift tab download
 (lift-data.csv) gives the holdout TARGET's mean and spread, which the local holdout
 TARGET should reproduce.
 
+Compare a run with P123's own validation portfolios (AI Factor > Validation > Results,
+portfolio download: columns Period, Universe Ret, Ret1, Cnt1, Turn1, ...):
+
+```bash
+python -m train_tool.compare_p123 --config models/canada/train_config.json --perf data/can_smcap_perf.csv
+```
+
+It buckets every saved run's holdout predictions the same way as the download (the bucket
+count comes from the file), on the weeks both cover, and prints P123 next to each run: stocks
+per week, universe, High, Low, H-L and top/bottom tenth Avg%, turnover, and Avg% by tenth of
+the buckets. It also reports how closely the weekly universe returns agree (a correlation
+near 1.0000 means the same stocks and returns) and warns when the stock counts differ, which
+means the two validations don't use the same rows. Last, a paired weekly test of the top
+tenth: |t| above 2 means the gap is unlikely to be chance.
+
+P123's returns are after slippage, and its Universe Ret is the stock-weighted average of the
+buckets' net returns. The train tool reports its universe the same way.
+
 Change the number of quantiles without retraining:
 
 ```bash
@@ -196,7 +292,7 @@ loads from a CDN, so it needs internet). It covers 10, 20 and 50 quantiles in th
 (`report_quantiles`), and controls at the top switch the model, the run (each run, the
 mean of runs, or the ensemble) and the quantile count:
 
-- Headline numbers: H-L, High, Low and universe Avg%, Spearman, RMSE.
+- Headline numbers: H-L, High, Low and universe Avg% (after slippage, as P123), Spearman, RMSE.
 - Quantile counts compared: one table with 10, 20 and 50 side by side.
 - Annualized return by quantile (P123 Return tab), with the universe as a dashed line.
 - Growth of 100 for High, Low and the universe, with the folds shaded.
@@ -237,7 +333,8 @@ fold), `predictions/` (holdout predictions per run, used by `--report-only`),
   with P123's trim and no clipping, then setting `clip`, reproduces P123's values.
 - `returns_col`, `returns_path`, `returns_zero`, `returns_per_pct`, `slippage_pct`: weekly
   returns for portfolio stats (see above). Without `returns_col` only TARGET-based quantile
-  stats are reported.
+  stats are reported. `returns_calibration_path`: per-date `returns_zero` / `returns_per_pct`
+  table for Date-scope returns (from `train_tool.calibrate`); replaces the two fixed numbers.
 - `runs` (5), `base_seed` (1; run k uses `base_seed + k - 1`), or `seeds` as an explicit list
   (sets the number of runs). `n_jobs` (-1 = all cores).
 - `quantiles` (10): quantile count for `report.txt` and the CSVs.
@@ -246,7 +343,9 @@ fold), `predictions/` (holdout predictions per run, used by `--report-only`),
 - `models`: list of `{"name": ..., "params": {...}}`. `params` is P123's Hyperparams JSON
   (LightGBM scikit-learn names such as `n_estimators`, `num_leaves`, `learning_rate`,
   `min_child_samples`, `subsample`, `colsample_bytree`). A seed in `params` is replaced by
-  the run's seed.
+  the run's seed. `"objective": "rank_xendcg"` or `"lambdarank"` makes it a ranking model
+  (see Ranking objectives); a model entry can also set its own `rank_grades`.
+- `rank_grades` (5): for ranking models, the number of per-date TARGET grades (2..31).
 - Keys starting with `_` (e.g. `_comment`) are ignored.
 
 ## Feature tests
@@ -474,7 +573,7 @@ Example `models/sp500/shap_config.json`:
 
 ### Config options
 
-- `data_path`: CSV dataset path.
+- `data_path`: dataset path (CSV or Parquet).
 - `target_col`: Target column name.
 - `date_col`: Optional date column for time-based stability.
 - `model_path`: Optional LightGBM model file path.
@@ -506,7 +605,7 @@ Example `models/sp500/shap_config.json`:
 Rows with a missing `TARGET` are dropped before the split. P123 leaves the target blank for the
 last few months of a dataset (the forward return is not known yet) and for some delisted stocks.
 
-- `data_path`: CSV dataset path.
+- `data_path`: dataset path (CSV or Parquet).
 - `target_col`: Target column name.
 - `date_col`: Optional date column (removed from features).
 - `output_dir`: Output directory for reports and Optuna storage.
@@ -529,9 +628,83 @@ last few months of a dataset (the forward return is not known yet) and for some 
 - `prune_interval_steps`: Pruning check interval in boosting iterations.
 - `param_ranges`: Optional min/max bounds per tuned parameter.
 
+### Optuna fold-based mode (ranking objectives)
+
+A config with a `train_config` key tunes on the train tool's rolling folds instead of one
+train/validation split. Use it for `rank_xendcg` / `lambdarank` (the split mode can't train
+rankers or score their output), or to tune a regression on IC or H-L instead of RMSE:
+
+```bash
+python -m optuna_tool --config models/sp500/optuna_xendcg.json
+python -m train_tool --config models/sp500/outputs/optuna_xendcg/best_train_config.json
+```
+
+- Each trial trains one model per fold exactly like `python -m train_tool` (same data
+  loading, NA fill, clipping, folds, returns, per-date ranking labels; no early stopping)
+  and is scored on the holdout predictions of all folds pooled.
+- **Tune on a period before the train tool's holdouts.** `train_overrides` changes train
+  config fields for tuning only. The SP500 example ends the data on 2020-08-27, 38 weeks
+  (the 9MRel horizon) before the train tool's first holdout (2021-05-20), with 10 training
+  years: 4 tuning holdouts from 2015-05 to 2020-08. Hyperparameters picked on the same
+  holdouts you judge them on fit that period's noise.
+- To tune on the train tool's own folds instead (2005-2025, 16 training years, holdouts
+  2021-05 to 2025-11), leave `train_overrides` empty:
+  `models/sp500/optuna_xendcg_trainfolds.json`. The best trial's score then comes from
+  the same holdouts the train tool reports, so it is optimistic (it is the best of many
+  tries on those weeks), and there's no untouched period left to check it on.
+- `best_train_config.json`: the original train config (its own folds and holdouts) with the
+  best trial added as a model next to the existing ones, for a paired comparison. Its
+  comment, `results.json` (`eval_overlaps_tuning`), the log and the report say whether
+  those holdouts overlap the tuning holdouts.
+- `rank_grades` is searched with the LightGBM parameters for ranking objectives (their gain
+  scale depends on it: split gains roughly double from 5 to 10 grades).
+- `min_split_gain` is not searched for ranking objectives (fixed at LightGBM's 0) unless
+  `param_ranges` asks for it. Ranking split gains are tiny once the model has fit for a while
+  (median ~0.03 on the SP500 data, vs ~140 for the regression), so values that look small
+  stop LightGBM after a few trees: a 0-0.5 search let Optuna pick a model with ~70 splits on
+  4-7 features, about 49 distinct scores per date, and a staircase lift chart. The train tool
+  now warns when LightGBM builds fewer trees than `n_estimators`.
+- `eval_at` / `ndcg_eval_at` only set the cutoff of the NDCG evaluation metric (validation
+  sets, early stopping), which neither tool uses; they and `lambdarank_truncation_level` don't
+  change rank_xendcg training. `label_gain` is ignored by rank_xendcg except as the label limit.
+- Pruning (`enable_pruning`, default on): after each fold the trial reports its metric so
+  far; from fold `prune_warmup_folds` on, trials below the median of earlier trials at the
+  same fold stop. The first `prune_startup_trials` trials always finish. A trial whose
+  model makes no split (constant predictions) is pruned.
+- Each trial stores IC/date, Spearman, Tgt H-L and, with returns, H-L/High/Low Avg% and the
+  metric per fold; the report's trial table shows them.
+- The study remembers its setup (data, folds, period, preprocessing, objective, metric,
+  seeds, fixed params) and refuses to resume with a different one: use a new `study_name`.
+- Time: one trial = one model per fold; about 20-40 s per trial for the SP500 dataset.
+
+Fold-based mode config options:
+
+- `train_config`: the train tool config that supplies data, preprocessing, returns and
+  validation. `train_overrides`: train config fields changed for tuning (`dataset_end`,
+  `dataset_start`, `training_years`, `folds`, `gap_weeks`, `data_path`, ...).
+- `objective` (`rank_xendcg`): any LightGBM objective; `rank_xendcg`/`lambdarank` train as
+  rankers.
+- `metric` (`ic_mean`), maximized: `ic_mean` (IC/date), `spearman`, `tgt_hl`, and with
+  returns `hl_avg`, `hl_sr`, `high_avg`, `high_sr`. `quantiles` (10) for the quantile ones.
+  IC is the least noisy; H-L Avg% swings a few points between seeds.
+- `runs_per_trial` (1): seeds per trial, metric averaged (smoother, proportionally slower).
+  `base_seed` (1).
+- `param_ranges`: `{"name": {"min", "max", "log", "type"}}`. Defaults: `learning_rate`
+  0.005-0.1 log, `n_estimators` 100-1200, `num_leaves` 8-64, `max_depth` 3-12,
+  `min_child_samples` 20-2000 log, `subsample` 0.5-1, `colsample_bytree` 0.3-1, `reg_alpha`
+  0.001-10 log, `reg_lambda` 0.001-30 log, `min_split_gain` 0-0.5, `rank_grades` 3-10.
+  Other LightGBM parameters can be added the same way. `fixed_params`: parameters held
+  fixed (not searched). `subsample_freq` is 1 when `subsample` < 1 unless fixed.
+- `n_trials`, `timeout`, `sampler_seed` (TPE), `enable_pruning`, `prune_startup_trials` (10),
+  `prune_warmup_folds` (2), `n_jobs` (default: the train config's), `study_name`,
+  `output_dir`, `storage_path` (default `<output_dir>/study.db`), `log_level`, `log_path`.
+- CLI overrides: `--trials`, `--timeout`, `--study-name`, `--output`, `--storage`,
+  `--log-path`. Data and split flags (`--data`, `--gap-days`, ...) belong in the train config.
+- Outputs: `results.json`, `report.html`, `best_train_config.json`, `study.db`, `run.log`.
+
 ### SHAP config options
 
-- `data_path`: CSV dataset path.
+- `data_path`: dataset path (CSV or Parquet).
 - `target_col`: Target column name.
 - `date_col`: Optional date column; used for time-based splits and date ranges.
 - `model_path`: Optional LightGBM model file path.

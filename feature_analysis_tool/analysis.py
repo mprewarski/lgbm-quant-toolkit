@@ -6,6 +6,8 @@ from typing import Any, Dict, List, Optional, Tuple
 import numpy as np
 import pandas as pd
 
+from data_io import read_table
+
 from .config import AnalysisConfig
 import logging
 import re
@@ -18,7 +20,7 @@ from .utils import (
 
 
 def load_data(path: str) -> pd.DataFrame:
-    return pd.read_csv(path)
+    return read_table(path)
 
 
 def coerce_target(series: pd.Series) -> Tuple[pd.Series, str]:

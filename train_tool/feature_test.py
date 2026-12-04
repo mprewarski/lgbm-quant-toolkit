@@ -33,7 +33,7 @@ import pandas as pd
 from . import html_report, metrics
 from .config import load_config
 from .folds import build_folds
-from .trainer import load_dataset, slug, train_run
+from .trainer import RET_COL, load_dataset, slug, train_run
 
 log = logging.getLogger("train_tool")
 
@@ -127,10 +127,10 @@ def _run_key(variant_features: List[str], params: dict, train_cfg, seed: int) ->
 
 
 # --------------------------------------------------------------------------- scoring
-def score_run(pred: pd.DataFrame, quantiles: List[int], slippage: float) -> Dict[str, float]:
+def score_run(pred: pd.DataFrame, quantiles: List[int], slippage: float, scores_only: bool = False) -> Dict[str, float]:
     out: Dict[str, float] = {}
     for i, n in enumerate(quantiles):
-        res = metrics.evaluate(pred, n, slippage)
+        res = metrics.evaluate(pred, n, slippage, scores_only)
         for key, _label, _d, _dir, per_q in METRICS:
             if per_q:
                 out[f"{key}@{n}"] = res.get(key)
@@ -183,6 +183,9 @@ def format_text(summary: pd.DataFrame, tcfg: FeatureTestConfig) -> str:
     def fmt_row(r, is_base=False):
         cells = [str(r["variant"])[:60], str(r["n_features"])]
         for c, _h, d in cols:
+            if pd.isna(r[c]):  # e.g. RMSE of a ranking model
+                cells += ["n/a"] + ([""] * 3 if is_base else ["-"] * 3)
+                continue
             cells.append(f"{r[c]:.{d}f}")
             if is_base:
                 cells += ["", "", ""]
@@ -257,17 +260,29 @@ def run_feature_test(tcfg: FeatureTestConfig, rescore_only: bool = False) -> str
         json.dump({"mode": tcfg.mode, "model": spec.name, "seeds": seeds,
                    "variants": [{k: v[k] for k in ("name", "feature", "features")} for v in variants]}, handle, indent=2)
 
+    # Ranking models also depend on the TARGET grading; regression keys stay as before so
+    # existing saved runs are still found.
+    key_params = {**spec.params, "_rank_grades": train_cfg.grades_for(spec)} if spec.is_ranking else spec.params
     total, done = len(variants) * len(seeds), 0
     log.info("%d feature sets x %d runs = %d runs (%s mode, model %s)", len(variants), len(seeds), total, tcfg.mode, spec.name)
     rows = []
     t_start = time.time()
     trained = 0
+    # Saved runs are reused with the current returns (the calibration may have changed since)
+    ret_now = None
+    if RET_COL in df.columns:
+        ret_now = pd.Series(df[RET_COL].to_numpy(), index=pd.MultiIndex.from_arrays(
+            [pd.to_datetime(df[train_cfg.date_col]), df[train_cfg.id_col]]))
+        ret_now = ret_now[~ret_now.index.duplicated()]
     for v in variants:
         for seed in seeds:
-            key = _run_key(v["features"], spec.params, train_cfg, seed)
+            key = _run_key(v["features"], key_params, train_cfg, seed)
             path = os.path.join(tcfg.output_dir, "predictions", f"{slug(v['name'])[:80]}__seed{seed}__{key}.csv.gz")
             if os.path.exists(path):
                 pred = pd.read_csv(path, parse_dates=[metrics.DATE])
+                if ret_now is not None:
+                    pred[metrics.R] = ret_now.reindex(pd.MultiIndex.from_arrays(
+                        [pred[metrics.DATE], pred[metrics.ID]])).to_numpy()
             elif rescore_only:
                 log.warning("No saved run for %s seed %d; skipped", v["name"], seed)
                 continue
@@ -281,7 +296,7 @@ def run_feature_test(tcfg: FeatureTestConfig, rescore_only: bool = False) -> str
                          time.time() - t0, eta / 60)
             done += 1
             rows.append({"variant": v["name"], "feature": v["feature"], "n_features": len(v["features"]),
-                         "seed": seed, **score_run(pred, tcfg.quantiles, train_cfg.slippage_pct)})
+                         "seed": seed, **score_run(pred, tcfg.quantiles, train_cfg.slippage_pct, spec.is_ranking)})
 
     runs = pd.DataFrame(rows)
     runs.to_csv(os.path.join(tcfg.output_dir, "runs.csv"), index=False)

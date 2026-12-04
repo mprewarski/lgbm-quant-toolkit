@@ -7,6 +7,8 @@ from typing import Any, Dict, Optional, Tuple
 import numpy as np
 import pandas as pd
 
+from data_io import read_table
+
 from sklearn.model_selection import train_test_split
 from sklearn.metrics import (
     accuracy_score,
@@ -25,7 +27,7 @@ from .utils import dump_json, ensure_dir, prepare_features, setup_logger
 
 
 def load_data(path: str) -> pd.DataFrame:
-    return pd.read_csv(path)
+    return read_table(path)
 
 
 def _infer_metric(target_kind: str, metric: Optional[str]) -> str:

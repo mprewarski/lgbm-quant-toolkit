@@ -1,0 +1,8 @@
+
+Added
+=====
+"Price vs 200-Day SMA",
+"Amihud Illiquidity",
+
+Removed
+=====

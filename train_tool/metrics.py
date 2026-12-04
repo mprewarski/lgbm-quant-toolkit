@@ -12,7 +12,8 @@ predictions = "High", bucket 1 = "Low").
   weeks), Cmp% = compounded annual return, SD = annualized standard deviation, SR =
   (mean weekly x 52.18) / SD, Turn% = annualized one-way turnover. Slippage is charged on
   every buy and sell. These match P123's Compare All numbers computed from its own
-  Portfolio download.
+  Portfolio download. The universe return is the stock-weighted average of the buckets' net
+  returns, like P123's Universe Ret, so it is after slippage too.
 * TARGET stats (always available): the mean TARGET of each bucket, averaged over dates, in
   TARGET units. Useful when the dataset has no weekly return column.
 """
@@ -80,13 +81,27 @@ def _annualize(weekly: pd.Series, ppy: float) -> Tuple[float, float, float, floa
     return avg * 100, cmp_ * 100, sd * 100, (mean * ppy / sd if sd > 0 else np.nan)
 
 
-def portfolio_stats(df: pd.DataFrame, n: int, slippage_pct: float) -> Dict[str, object]:
-    """Weekly-rebalanced, equal-weighted bucket portfolios (needs df[R] = period return)."""
-    ppy = periods_per_year(df[DATE])
+def bucket_returns(df: pd.DataFrame, n: int, slippage_pct: float):
+    """Per date and bucket (columns 1..n): net return after slippage, one-way turnover, and the
+    number of stocks with a return. df needs columns DATE, ID, R and "q" (the bucket)."""
     gross = df.groupby([DATE, "q"])[R].mean().unstack("q").sort_index()
     turn = bucket_turnover(df, n).reindex(gross.index)
     # each replaced name is one sell and one buy
     net = gross - 2 * turn.fillna(0) * slippage_pct / 100
+    cnt = df[df[R].notna()].groupby([DATE, "q"]).size().unstack("q").reindex(gross.index).fillna(0)
+    return net, turn, cnt
+
+
+def universe_return(net: pd.DataFrame, cnt: pd.DataFrame) -> pd.Series:
+    """P123's Universe Ret: the stock-weighted average of the buckets' net returns, so it is
+    after the buckets' slippage (checked against its Portfolio downloads)."""
+    return (net * cnt).sum(axis=1, min_count=1) / cnt.sum(axis=1).replace(0, np.nan)
+
+
+def portfolio_stats(df: pd.DataFrame, n: int, slippage_pct: float) -> Dict[str, object]:
+    """Weekly-rebalanced, equal-weighted bucket portfolios (needs df[R] = period return)."""
+    ppy = periods_per_year(df[DATE])
+    net, turn, cnt = bucket_returns(df, n, slippage_pct)
 
     table = {}
     for b in range(1, n + 1):
@@ -95,7 +110,7 @@ def portfolio_stats(df: pd.DataFrame, n: int, slippage_pct: float) -> Dict[str, 
                     "turn": float(turn[b].mean() * ppy * 100),
                     "stocks": float(df[df["q"] == b].groupby(DATE).size().mean())}
     table = pd.DataFrame(table).T
-    univ = df.groupby(DATE)[R].mean()
+    univ = universe_return(net, cnt)
     hl_avg, _, hl_sd, hl_sr = _annualize(net[n] - net[1], ppy)
     out: Dict[str, object] = {
         "hl_avg": hl_avg, "hl_sr": hl_sr,
@@ -127,11 +142,18 @@ def per_date_ic(df: pd.DataFrame) -> Dict[str, float]:
     return {"ic_mean": float(ic.mean()), "ic_ir": float(ic.mean() / ic.std()) if ic.std() > 0 else float("nan")}
 
 
-def evaluate(df: pd.DataFrame, n_quantiles: int, slippage_pct: float = 0.1) -> Dict[str, object]:
-    """All stats for one run's concatenated holdout predictions."""
+def evaluate(df: pd.DataFrame, n_quantiles: int, slippage_pct: float = 0.1,
+             scores_only: bool = False) -> Dict[str, object]:
+    """All stats for one run's concatenated holdout predictions.
+
+    scores_only: the predictions are ranking scores (rank_xendcg, lambdarank), not TARGET
+    estimates, so RMSE and R2 are meaningless and set to NaN. Pearson, Spearman, IC and the
+    quantile stats don't depend on the prediction's scale and are kept."""
     df = df.assign(q=assign_quantiles(df, n_quantiles))
     out: Dict[str, object] = {}
     out.update(accuracy(df[Y].to_numpy(), df[P].to_numpy()))
+    if scores_only:
+        out["rmse"] = out["r2"] = float("nan")
     out.update(per_date_ic(df))
     if R in df.columns and df[R].notna().any():
         out.update(portfolio_stats(df, n_quantiles, slippage_pct))

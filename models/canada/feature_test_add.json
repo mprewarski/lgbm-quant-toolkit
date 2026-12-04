@@ -1,0 +1,19 @@
+{
+  "_comment": "Add new features one at a time. data_path is a download that has the current features plus the new ones; the baseline is that dataset without the candidates. Replace the candidate names with the new features' column names.",
+  "base_config": "models/canada/train_config_add.json",
+  "data_path": "data/can_smcap_30_test3.csv",
+  "output_dir": "models/canada/outputs/feature_tests/test7",
+  "mode": "add",
+  "candidates": [
+    "WeeksIntoQ",
+    "Days Since Period End",
+    "Pr26W%ChgInd",
+    "Analyst Coverage",
+    "Institutional Ownership %",
+    "Institutional Ownership Change"
+  ],
+  "runs": 11,
+  "quantiles": [10, 20, 25, 50],
+  "include_all": true,
+  "rank_by": "high_avg"
+}

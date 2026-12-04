@@ -1,0 +1,73 @@
+{
+  "_comment": "rank_xendcg tuned on the train tool's rolling folds (python -m optuna_tool --config models/sp500/optuna_xendcg.json). Tuning data ends 2020-08-27 = 38 weeks (the 9MRel horizon) before the train tool's first holdout (2021-05-20), so no tuning TARGET reaches those holdouts; check the best model there with outputs/optuna_xendcg/best_train_config.json. New study_name whenever data, folds, objective or metric change. min_split_gain is fixed at 0: searching it on 0-0.5 let Optuna stop training after a few trees (study without _msg0: best model used 4-7 features).",
+  "train_config": "models/sp500/train_config_zscore.json",
+  "train_overrides": {
+    "dataset_end": "2020-08-27",
+    "training_years": 10.0
+  },
+  "objective": "rank_xendcg",
+  "metric": "ic_mean",
+  "quantiles": 10,
+  "runs_per_trial": 1,
+  "base_seed": 1,
+  "n_trials": 20,
+  "timeout": null,
+  "sampler_seed": 42,
+  "enable_pruning": true,
+  "prune_startup_trials": 10,
+  "prune_warmup_folds": 2,
+  "fixed_params": {
+    "min_split_gain": 0.0
+  },
+  "param_ranges": {
+    "learning_rate": {
+      "min": 0.005,
+      "max": 0.1,
+      "log": true
+    },
+    "n_estimators": {
+      "min": 100,
+      "max": 1000
+    },
+    "num_leaves": {
+      "min": 8,
+      "max": 64
+    },
+    "max_depth": {
+      "min": 3,
+      "max": 12
+    },
+    "min_child_samples": {
+      "min": 20,
+      "max": 2000,
+      "log": true
+    },
+    "subsample": {
+      "min": 0.5,
+      "max": 1.0
+    },
+    "colsample_bytree": {
+      "min": 0.3,
+      "max": 1.0
+    },
+    "reg_alpha": {
+      "min": 0.001,
+      "max": 10.0,
+      "log": true
+    },
+    "reg_lambda": {
+      "min": 0.001,
+      "max": 30.0,
+      "log": true
+    },
+    "rank_grades": {
+      "min": 2,
+      "max": 10
+    }
+  },
+  "study_name": "sp500_9mrel_zscore_xendcg_folds_to2020-08_msg0",
+  "output_dir": "models/sp500/outputs/optuna_xendcg_msg0",
+  "storage_path": "models/sp500/outputs/optuna_xendcg_msg0/study.db",
+  "log_path": "models/sp500/outputs/optuna_xendcg_msg0/run.log",
+  "log_level": "INFO"
+}

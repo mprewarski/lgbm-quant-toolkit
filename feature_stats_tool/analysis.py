@@ -7,6 +7,8 @@ from typing import Any, Dict, List, Optional
 import numpy as np
 import pandas as pd
 
+from data_io import read_table
+
 from .config import StatsConfig
 
 QUANTILES = [0.01, 0.05, 0.25, 0.5, 0.75, 0.95, 0.99]
@@ -52,7 +54,7 @@ class FeatureStatsAnalyzer:
     def load(self) -> pd.DataFrame:
         cfg = self.config
         self.logger.info("Loading %s", cfg.data_path)
-        df = pd.read_csv(cfg.data_path, low_memory=False)
+        df = read_table(cfg.data_path, low_memory=False)
         self.logger.info("Loaded data: rows=%d, cols=%d", len(df), df.shape[1])
         if cfg.sample_rows and len(df) > cfg.sample_rows:
             df = df.sample(n=cfg.sample_rows, random_state=cfg.random_state)

@@ -6,12 +6,29 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Union
 
 
+# LightGBM learning-to-rank objectives (and their aliases). A model whose params set one of
+# these is trained with LGBMRanker on per-date groups instead of LGBMRegressor.
+RANK_OBJECTIVES = {
+    "rank_xendcg", "xendcg", "xe_ndcg", "xe_ndcg_mart", "xendcg_mart",
+    "lambdarank",
+}
+MAX_RANK_GRADES = 31  # LightGBM's default label_gain has 31 entries -> labels 0..30
+
+
 @dataclass
 class ModelSpec:
-    """One LightGBM model: a name and its hyperparameters (P123 'Hyperparams' JSON)."""
+    """One LightGBM model: a name and its hyperparameters (P123 'Hyperparams' JSON).
+
+    rank_grades: for ranking objectives, the number of relevance grades the TARGET is cut
+    into on each date (None = the config's rank_grades)."""
 
     name: str
     params: Dict[str, Any]
+    rank_grades: Optional[int] = None
+
+    @property
+    def is_ranking(self) -> bool:
+        return str(self.params.get("objective", "")).lower() in RANK_OBJECTIVES
 
 
 @dataclass
@@ -65,6 +82,10 @@ class TrainConfig:
     returns_path: Optional[str] = None
     returns_zero: float = 0.0
     returns_per_pct: float = 1.0
+    # Date-scope normalized returns have a different mapping on every date: a CSV with columns
+    # date_col, returns_zero, returns_per_pct (written by train_tool.calibrate). When set, it
+    # replaces returns_zero / returns_per_pct; dates missing from it get NaN returns.
+    returns_calibration_path: Optional[str] = None
     slippage_pct: float = 0.1  # charged on every buy and sell, like P123's Slippage setting
 
     # Results
@@ -73,6 +94,15 @@ class TrainConfig:
     html_report: bool = True
     save_predictions: bool = True
     log_level: str = "INFO"
+
+    # Ranking models (params "objective": "rank_xendcg" or "lambdarank"): the TARGET is cut
+    # into this many equal-count grades per date (0 = lowest), the integer relevance labels
+    # LightGBM's ranking objectives need. rank_xendcg weights a stock by 2^grade, so more
+    # grades = more weight on the very top. A model's own "rank_grades" overrides this.
+    rank_grades: int = 5
+
+    def grades_for(self, spec: ModelSpec) -> int:
+        return spec.rank_grades or self.rank_grades
 
 
 def load_config(path: str, overrides: Optional[Dict[str, Any]] = None) -> TrainConfig:
@@ -92,7 +122,8 @@ def load_config(path: str, overrides: Optional[Dict[str, Any]] = None) -> TrainC
         if key in prep:
             raw.setdefault(key, prep[key])
 
-    models = [ModelSpec(name=m["name"], params=dict(m.get("params", {}))) for m in raw.pop("models", [])]
+    models = [ModelSpec(name=m["name"], params=dict(m.get("params", {})), rank_grades=m.get("rank_grades"))
+              for m in raw.pop("models", [])]
     if not models:
         raise ValueError("Config needs at least one entry in 'models'")
 
@@ -100,4 +131,14 @@ def load_config(path: str, overrides: Optional[Dict[str, Any]] = None) -> TrainC
     unknown = sorted(set(raw) - known)
     if unknown:
         raise ValueError(f"Unknown config keys: {unknown}")
-    return TrainConfig(models=models, **raw)
+    cfg = TrainConfig(models=models, **raw)
+    for spec in models:
+        if spec.rank_grades is not None and not spec.is_ranking:
+            raise ValueError(f"Model {spec.name!r}: rank_grades only applies to ranking objectives "
+                             f"({sorted(RANK_OBJECTIVES)})")
+        if spec.is_ranking:
+            grades = cfg.grades_for(spec)
+            limit = len(spec.params.get("label_gain") or []) or MAX_RANK_GRADES
+            if not 2 <= grades <= limit:
+                raise ValueError(f"Model {spec.name!r}: rank_grades must be 2..{limit}, got {grades}")
+    return cfg

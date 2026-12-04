@@ -3,6 +3,8 @@ import sys
 
 import pandas as pd
 
+from data_io import read_table
+
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Print all values for a column in a CSV file.")
@@ -10,7 +12,7 @@ def main() -> int:
     parser.add_argument("column", help="Column name to print")
     args = parser.parse_args()
 
-    df = pd.read_csv(args.csv_path)
+    df = read_table(args.csv_path)
     if args.column not in df.columns:
         print("Column not found. Available columns:")
         for name in df.columns:

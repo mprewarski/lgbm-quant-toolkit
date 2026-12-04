@@ -63,7 +63,7 @@ def build_config(args: argparse.Namespace) -> StatsConfig:
         return data.get(key, getattr(defaults, key))
 
     known = StatsConfig.__dataclass_fields__.keys()
-    unknown = sorted(set(data) - set(known))
+    unknown = sorted(k for k in set(data) - set(known) if not k.startswith("_"))  # "_comment" keys are notes
     if unknown:
         raise ValueError(f"Unknown config keys: {', '.join(unknown)}")
     values = {key: pick(key) for key in known}

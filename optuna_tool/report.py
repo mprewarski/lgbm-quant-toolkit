@@ -48,24 +48,38 @@ def _render_params(params: Dict[str, Any]) -> str:
     return f"<table class=\"table\">{rows}</table>"
 
 
+METRIC_LABELS = {"ic_mean": "IC/date", "spearman": "Spearman", "tgt_hl": "Tgt H-L", "hl_avg": "H-L Avg%",
+                 "high_avg": "Hi Avg%", "low_avg": "Lo Avg%", "high_turn": "Hi Turn%"}
+
+
 def _render_trials(trials: List[Dict[str, Any]], limit: int = 25) -> str:
+    # Fold-based mode stores the train tool's stats per trial; show them as columns.
+    metric_keys = [k for k in METRIC_LABELS if any(k in (t.get("metrics") or {}) for t in trials[:limit])]
+    has_folds = any(t.get("fold_values") for t in trials[:limit])
     rows = []
     for trial in trials[:limit]:
         params_preview = ", ".join(
             f"{k}={_format_value(v)}" for k, v in sorted(trial["params"].items())
         )
+        stats = trial.get("metrics") or {}
+        extra = "".join(f"<td>{'' if stats.get(k) is None else f'{stats[k]:.4f}'}</td>" for k in metric_keys)
+        if has_folds:
+            extra += "<td>" + " / ".join(f"{v:.3f}" for v in (trial.get("fold_values") or [])) + "</td>"
         rows.append(
             "<tr>"
             f"<td>{trial['number']}</td>"
             f"<td>{_format_value(trial['value'])}</td>"
             f"<td>{trial['state']}</td>"
+            f"{extra}"
             f"<td>{params_preview}</td>"
             "</tr>"
         )
-    body = "".join(rows) if rows else "<tr><td colspan=\"4\">No trials available.</td></tr>"
+    ncol = 4 + len(metric_keys) + int(has_folds)
+    body = "".join(rows) if rows else f"<tr><td colspan=\"{ncol}\">No trials available.</td></tr>"
+    head = "".join(f"<th>{METRIC_LABELS[k]}</th>" for k in metric_keys) + ("<th>Per fold</th>" if has_folds else "")
     return (
         "<table class=\"table\">"
-        "<thead><tr><th>Trial</th><th>Value</th><th>State</th><th>Params</th></tr></thead>"
+        f"<thead><tr><th>Trial</th><th>Value</th><th>State</th>{head}<th>Params</th></tr></thead>"
         f"<tbody>{body}</tbody></table>"
     )
 
@@ -146,6 +160,20 @@ def _plot_sections(study: optuna.Study) -> Tuple[str, List[str]]:
     return "".join(blocks), notes
 
 
+def _best_config_note(study_meta: Dict[str, Any]) -> str:
+    path = study_meta.get("best_train_config")
+    if not path:
+        return ""
+    ev, tu = study_meta.get("eval_holdouts") or ["?", "?"], study_meta.get("tuning_holdouts") or ["?", "?"]
+    if study_meta.get("eval_overlaps_tuning"):
+        check = (f"<b>Its holdouts ({ev[0]} to {ev[1]}) overlap the tuning holdouts ({tu[0]} to {tu[1]})</b>: the "
+                 "hyperparameters were picked on them, so its scores there are optimistic.")
+    else:
+        check = f"Its holdouts ({ev[0]} to {ev[1]}) were not used for tuning (tuning holdouts {tu[0]} to {tu[1]})."
+    return (f'<p class="note">Train tool config with this model added: <code>{path}</code> '
+            f'(run <code>python -m train_tool --config {path}</code>). {check}</p>')
+
+
 def generate_report(results: Dict[str, Any], study: Optional[optuna.Study], output_path: str) -> None:
     study_meta = results.get("study", {})
     dataset = results.get("dataset", {})
@@ -163,6 +191,10 @@ def generate_report(results: Dict[str, Any], study: Optional[optuna.Study], outp
         "Columns": dataset.get("columns", 0),
         "Target kind": metadata.get("target_kind", ""),
     }
+    if metadata.get("objective"):
+        summary["Objective"] = metadata["objective"]
+    if study_meta.get("n_pruned"):
+        summary["Pruned trials"] = study_meta["n_pruned"]
     if baseline_value is not None:
         summary["Baseline (train mean)"] = _format_value(baseline_value)
         if best_value is not None and baseline_value:
@@ -211,6 +243,7 @@ def generate_report(results: Dict[str, Any], study: Optional[optuna.Study], outp
       <div class="section">
         <h2>Best Parameters</h2>
         {best_params_html}
+        {_best_config_note(study_meta)}
       </div>
 
       <div class="section">

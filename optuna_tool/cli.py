@@ -102,7 +102,35 @@ def _build_config(args: argparse.Namespace) -> OptunaConfig:
     )
 
 
+def run_cv_tuning(raw: Dict[str, Any], args: argparse.Namespace) -> None:
+    """Fold-based mode (config has "train_config"): train tool folds, ranking objectives."""
+    from .cv_mode import CVTuner, load_cv_config
+
+    overrides = {k: getattr(args, k, None) for k in ("output_dir", "n_trials", "timeout", "study_name",
+                                                     "storage_path", "log_level", "log_path")}
+    if args.enable_pruning:
+        overrides["enable_pruning"] = True
+    unsupported = [k for k in ("data_path", "target_col", "date_col", "test_size", "split_method", "gap_days",
+                               "metric", "direction", "exclude_columns", "categorical_columns")
+                   if getattr(args, k, None) is not None]
+    if unsupported:
+        raise ValueError(f"In the train_config mode set these in the train config instead: {unsupported}")
+    config = load_cv_config(raw, overrides)
+    ensure_dir(config.output_dir)
+    results, study = CVTuner(config).run()
+    report_path = os.path.join(config.output_dir, "report.html")
+    generate_report(results, study, report_path)
+    print(f"Report generated at {report_path}")
+    print(f"Check the best model on the train tool's holdouts: python -m train_tool --config "
+          f"{results['study']['best_train_config']}")
+
+
 def run_tuning(args: argparse.Namespace) -> None:
+    if args.config_path:
+        raw = _load_config(args.config_path)
+        if "train_config" in raw:
+            run_cv_tuning(raw, args)
+            return
     config = _build_config(args)
     if not config.data_path or not config.target_col:
         raise ValueError("--data and --target are required")
