@@ -1,10 +1,15 @@
 {
   "_comment": "Remove features one at a time from the model in train_config_zscore.json and compare with the full feature set. Delete or add names in 'candidates', or use \"all\" for every feature (61 features x runs: hours).",
-  "base_config": "models/sp500/train_config_zscore.json",
-  "output_dir": "models/sp500/outputs/feature_tests/remove_example",
+  "base_config": "models/sp500/train_config.json",
+  "output_dir": "models/sp500/outputs/feature_tests_remove",
   "mode": "remove",
   "candidates": [
-    "ROA StdDev"
+    "Earnings - consistent EPS growth (Skip + Date)",
+    "StkOptCFTTM / EV (Skip + Date)",
+    "momentum - 36 (Skip + Date)",
+    "EPS Estimate Variability CQ (Skip + Date)",
+    "ROA StdDev (Skip + Dataset)"
+
 ],
   "runs": 9,
   "quantiles": [10, 20, 50],

@@ -1,20 +1,21 @@
 {
-  "_comment": "Same P123 model on the Z-score dataset (as in P123's SP500 9MRel ZsDs Y-34-61 run); weekly returns come from the MinMax download.",
+  "_comment": "Canada small caps, 2-week parquet. Future Perf is the raw 2-week return in % (in the dataset itself), so returns_zero 0 and returns_per_pct 1: no calibration.",
   "data_path": "data/can_smcap_33_2w.parquet",
-  "output_dir": "models/canada/outputs/train_tool_plus3",
+  "output_dir": "models/canada/outputs/train_tool_2w",
   "target_col": "Target",
   "date_col": "Date",
-  "id_col": "P123 ID",
+  "id_col": "StockID",
   "exclude_columns": [
     "StockID", 
-    "Ticker"
+    "Ticker",
+    "Future Perf"
   ],
   "categorical_columns": [],
   "drop_features": [],
   "returns_col": "Future Perf",
-  "returns_path": "data/can_smcap_33_2w.parquet",
-  "returns_zero": 0.48065,
-  "returns_per_pct": 0.055446,
+  "returns_path": null,
+  "returns_zero": 0.0,
+  "returns_per_pct": 1.0,
   "slippage_pct": 0.1,
   "dataset_start": "2005-01-01",
   "dataset_end": "2026-05-23",

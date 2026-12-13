@@ -77,6 +77,14 @@ def load_dataset(cfg: TrainConfig) -> Tuple[pd.DataFrame, List[str]]:
                             "and those weeks drop out of the portfolio stats", uncal, len(dates),
                             cfg.returns_calibration_path)
         df[RET_COL] = (df[cfg.returns_col] - zero) / per_pct / 100
+        ret_sd = df[RET_COL].std()
+        if ret_sd > 0.5 or abs(df[RET_COL].median()) > 0.05:
+            # a stock's return over one rebalance period: SD ~0.05-0.15, median ~0
+            log.warning("Returns look mis-scaled: %s converts to period returns with median %.1f%% and SD "
+                        "%.0f%%. Check returns_zero (%s) and returns_per_pct (%s): a column already in %% "
+                        "needs 0 and 1; the portfolio stats (Avg%%, SR, SD) will be wrong.",
+                        cfg.returns_col, df[RET_COL].median() * 100, ret_sd * 100,
+                        cfg.returns_zero, cfg.returns_per_pct)
     features = cfg.features or [c for c in df.columns if c not in reserved]
     missing = [c for c in features + cfg.drop_features + cfg.categorical_columns if c not in df.columns]
     if missing:

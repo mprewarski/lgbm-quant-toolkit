@@ -300,7 +300,8 @@ mean of runs, or the ensemble) and the quantile count:
 - Lift chart: mean prediction and mean actual TARGET per prediction percentile.
 - Spearman per date over time, with a 13-week average and the fold starts.
 - All runs (P123 Compare All columns), each fold scored on its own, feature importance
-  (share of gain), the fold dates and the hyperparameters.
+  (share of gain: top 25 and, with more than 25 features, bottom 25 with their ranks and
+  features never used in a split), the fold dates and the hyperparameters.
 
 Without weekly returns the portfolio charts are hidden and the quantile charts show mean
 TARGET instead. `--report-only` rebuilds the HTML report from the saved predictions too.
@@ -335,6 +336,8 @@ fold), `predictions/` (holdout predictions per run, used by `--report-only`),
   returns for portfolio stats (see above). Without `returns_col` only TARGET-based quantile
   stats are reported. `returns_calibration_path`: per-date `returns_zero` / `returns_per_pct`
   table for Date-scope returns (from `train_tool.calibrate`); replaces the two fixed numbers.
+  A column already in percent (e.g. `Future Perf` in Parquet downloads) needs `returns_zero` 0 and
+  `returns_per_pct` 1. The tool warns when the converted returns look mis-scaled (period SD > 50%).
 - `runs` (5), `base_seed` (1; run k uses `base_seed + k - 1`), or `seeds` as an explicit list
   (sets the number of runs). `n_jobs` (-1 = all cores).
 - `quantiles` (10): quantile count for `report.txt` and the CSVs.

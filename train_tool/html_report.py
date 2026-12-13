@@ -327,6 +327,12 @@ tr.mean td { font-weight: 600; }
     <div id="imp" class="chart tall"></div>
   </div>
 
+  <div class="card" id="imp-low-card">
+    <h2>Least important features</h2>
+    <div class="sub" id="imp-low-sub">Share of total split gain, averaged over runs and folds. Bottom 25 features.</div>
+    <div id="imp-low" class="chart tall"></div>
+  </div>
+
   <div class="card">
     <h2>Setup</h2>
     <div class="table-wrap"><table id="setup"></table></div>
@@ -583,6 +589,27 @@ function importance() {
     layout({ showlegend: false, margin: { l: 300, r: 16, t: 8, b: 40 }, bargap: 0.25, xaxis: Object.assign(layout().xaxis, { ticksuffix: "%", title: { text: "Share of gain" } }), yaxis: Object.assign(layout().yaxis, { automargin: true }) }), CFG);
 }
 
+function importanceLow() {
+  // Bottom 25 by share of gain, least important at the bottom. Hidden when the top 25 already shows every feature.
+  const imp = model().importance, card = document.getElementById("imp-low-card");
+  const n = imp ? imp.feature.length : 0;
+  if (n <= 25) { card.classList.add("hidden"); return; }
+  card.classList.remove("hidden");
+  const k = Math.min(25, n), first = n - k;
+  const f = imp.feature.slice(first).reverse(), s = imp.share.slice(first).reverse();
+  const rank = f.map((_, i) => n - i);
+  const short = f.map((t, i) => `#${rank[i]} ` + (t.length > 44 ? t.slice(0, 42) + "…" : t));
+  const unused = s.filter(v => v === 0).length;
+  document.getElementById("imp-low-sub").textContent =
+    `Share of total split gain, averaged over runs and folds. Ranks ${first + 1} to ${n} of ${n} features` +
+    (n < 50 ? ` (ranks ${first + 1}-25 also appear in the top 25)` : "") +
+    (unused ? `; ${unused} never used in any split.` : ".");
+  Plotly.react("imp-low", [{ type: "bar", orientation: "h", x: s, y: short, customdata: f, marker: { color: css("--low"), cornerradius: 4 },
+    text: s.map(v => v === 0 ? "0 (unused)" : v.toFixed(2) + "%"), textposition: "outside", cliponaxis: false,
+    hovertemplate: "<b>%{x:.3f}%</b><br>%{customdata}<extra></extra>" }],
+    layout({ showlegend: false, margin: { l: 300, r: 60, t: 8, b: 40 }, bargap: 0.25, xaxis: Object.assign(layout().xaxis, { ticksuffix: "%", title: { text: "Share of gain" } }), yaxis: Object.assign(layout().yaxis, { automargin: true }) }), CFG);
+}
+
 function setupTable() {
   const head = [["Fold", "l"], ["Train", "l"], ["Holdout", "l"], ["Train rows"], ["Holdout rows"]];
   const rows = META.folds.map(f => ({ cells: [[f.fold, "l"], [`${f.train_start} to ${f.train_end}`, "l"], [`${f.holdout_start} to ${f.holdout_end}`, "l"], [Number(f.train_rows).toLocaleString()], [Number(f.holdout_rows).toLocaleString()]] }));
@@ -592,7 +619,7 @@ function setupTable() {
 
 function render() {
   document.querySelectorAll("#qseg button").forEach(b => b.classList.toggle("on", b.dataset.q === state.q));
-  kpis(); qcompare(); bars(); growth(); periods(); lift(); icChart(); runsTable(); foldsTable(); importance(); setupTable();
+  kpis(); qcompare(); bars(); growth(); periods(); lift(); icChart(); runsTable(); foldsTable(); importance(); importanceLow(); setupTable();
 }
 setup(); render();
 window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", render);

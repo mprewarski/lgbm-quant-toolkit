@@ -1,28 +1,19 @@
 {
-  "_comment": "Add new features one at a time. data_path is a download that has the current features plus the new ones; the baseline is that dataset without the candidates. Replace the candidate names with the new features' column names.",
-  "base_config": "models/sp500/train_config_add.json",
-  "data_path": "data/sp500_Y-34-61_plus18.csv",
-  "output_dir": "models/sp500/outputs/feature_tests/plus15",
+  "_comment": "Remove features one at a time from the model in train_config_zscore.json and compare with the full feature set. Delete or add names in 'candidates', or use \"all\" for every feature (61 features x runs: hours).",
+  "base_config": "models/sp500/train_config.json",
+  "output_dir": "models/sp500/outputs/feature_tests_add_5",
   "mode": "add",
   "candidates": [
-    "12-1 Momentum",
-    "6-1 Momentum",
-    "1-Month Reversal",
-    "52-Week High Proximity",
-    "Pct52WL",
-    "Price vs 200-Day SMA",
-    "Pr26WRel%Chg",
-    "TRSD1Y",
-    "Beta1Y",
-    "MAX Daily Return 1M",
-    "Log Dollar Volume",
-    "VolM%ShsOut",
-    "Amihud Illiquidity",
-    "Log Market Cap"
-
-  ],
-  "runs": 9,
-  "quantiles": [10, 20, 25, 50],
+    "Earnings yield (Skip + Date)",
+    "FCF yield (Skip + Date)",
+    "Shareholder yield (Skip + Date)",
+    "52W high proximity (Skip + Date)",
+    "Institutional ownership change (Skip + Date)",
+    "macro - Yield curve 10Y-3M (Skip + Dataset Min/Max)"
+],
+  "base_seed": 200,
+  "runs": 15,
+  "quantiles": [10, 20, 33, 50],
   "include_all": true,
-  "rank_by": "high_avg"
+  "rank_by": "hl_avg"
 }
